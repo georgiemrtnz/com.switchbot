@@ -8,6 +8,7 @@ if (process.env.DEBUG === '1')
 	require('inspector').open(9224, '0.0.0.0', true);
 }
 
+const { observePlugMini } = require('./lib/plug-mini-ble-diagnostic');
 const Homey = require('homey');
 const fs = require('fs').promises;
 const path = require('path');
@@ -4293,7 +4294,7 @@ class MyApp extends OAuth2App
 	}
 
 	// Actively scan for nearby SwitchBot BLE advertisements, independent of any cloud account or paired devices.
-	async getDetectedBLEDevices(scanDurationMs = 8000)
+	async getDetectedBLEDevices(scanDurationMs = 8000, plugAddress = null)
 	{
 		// The startup discovery owns the radio first; joining in would only fight it for airtime.
 		await this.whenInitialBLEDiscoveryComplete();
@@ -4307,8 +4308,17 @@ class MyApp extends OAuth2App
 			waited += 250;
 		}
 
-		if (this.bleBusy || this.bleDiscovery)
+		const scanUnavailable = () => this.bleBusy || this.bleDiscovery || (plugAddress && (
+			this.bleAdvertisementsEnabled || this.bleAdvertisementSubscriptions.size
+			|| this.bleAdvertisementSubscriptionPending.size));
+		if (!scanUnavailable())
 		{
+			// Give an in-flight maintenance find time to release the radio.
+			await this.Delay(250);
+		}
+		if (scanUnavailable())
+		{
+			if (plugAddress) return { status: 'busy' };
 			// Still busy (e.g. pairing scan in progress); return the last known results instead of colliding with it.
 			this.updateLog('getDetectedBLEDevices skipped: BLE radio busy, returning cached results', 1, 'ble');
 			if (this.detectedBLEDevicesCache && this.detectedBLEDevicesCache.length > 0)
@@ -4319,9 +4329,6 @@ class MyApp extends OAuth2App
 			return this.buildDetectedBLEDeviceRowsFromCache();
 		}
 
-		// Give the maintenance poll a moment to release the radio before claiming it, so its in-flight
-		// homey.ble.find() calls finish rather than overlapping the first scan pass.
-		await this.Delay(250);
 
 		// Claim the radio for the whole scan. Without this, onBLEPoll() runs concurrently and its
 		// per-device homey.ble.find() calls replace the cached advertisements of paired BLE devices
@@ -4329,7 +4336,9 @@ class MyApp extends OAuth2App
 		this.bleBusy = true;
 		try
 		{
-			return await this.runDetectedBLEDevicesScan(scanDurationMs);
+			return plugAddress
+				? await observePlugMini(this.homey.ble, plugAddress)
+				: await this.runDetectedBLEDevicesScan(scanDurationMs);
 		}
 		finally
 		{

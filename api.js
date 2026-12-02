@@ -2,6 +2,8 @@
 
 'use strict';
 
+const { installedPlugAddress } = require('./lib/plug-mini-ble-diagnostic');
+
 module.exports = {
 	async recoverPresenceReceiver({ homey })
 	{
@@ -75,6 +77,12 @@ module.exports = {
 			return { initialising: true, devices: [] };
 		}
 
+		if (query?.plugDeviceId !== undefined)
+		{
+			const address = installedPlugAddress(homey.drivers, query.plugDeviceId);
+			if (!address) return { status: 'unknown_plug' };
+			return homey.app.getDetectedBLEDevices(undefined, address);
+		}
 		return { initialising: false, devices: await homey.app.getDetectedBLEDevices() };
 	},
 	async getAllDetectedBLEDevices({ homey, query })
