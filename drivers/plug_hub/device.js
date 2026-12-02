@@ -5,6 +5,7 @@
 const HubDevice = require('../hub_device');
 const { formatReportTime } = require('../../lib/report-display');
 const { cloudPowerSuspect, PlugMiniLocalFallback } = require('../../lib/plug-mini-local-fallback');
+const { PlugReportRefresh } = require('../../lib/plug-report-refresh');
 
 class PlugHubDevice extends HubDevice
 {
@@ -43,6 +44,10 @@ class PlugHubDevice extends HubDevice
 				address: dd.id,
 				readLocal: (address) => this.homey.app.getDetectedBLEDevices(undefined, address),
 			});
+		}
+		if (/Plug Mini/i.test(dd.type || ''))
+		{
+			this.reportRefresh = new PlugReportRefresh();
 		}
 		this.homey.app.registerHomeyWebhook(dd.id).catch(this.error);
 
@@ -103,6 +108,15 @@ class PlugHubDevice extends HubDevice
 			{
 				this.setAvailable();
 				this.homey.app.updateLog(`Plug Hub got: ${this.homey.app.varToString(data)}`, 3, 'hub');
+				if (this.reportRefresh?.shouldRefresh(data, this.getCapabilityValue('onoff')))
+				{
+					// Re-read onoff right before sending so a concurrent user "off" is never undone.
+					if (this.getCapabilityValue('onoff') === true)
+					{
+						this.homey.app.updateLog(`Plug ${this.getName()} meter report unchanged for 2h; requesting a fresh report`, 1, 'hub');
+						this._operatePlug('turnOn').catch(this.error);
+					}
+				}
 				const hasStatus = data.power === 'on' || data.power === 'off'
 					|| Number.isFinite(data.electricCurrent) || Number.isFinite(data.voltage)
 					|| Number.isFinite(data.weight);
