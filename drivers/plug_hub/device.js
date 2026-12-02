@@ -4,6 +4,7 @@
 
 const HubDevice = require('../hub_device');
 const { formatReportTime } = require('../../lib/report-display');
+const { cloudPowerSuspect, PlugMiniLocalFallback } = require('../../lib/plug-mini-local-fallback');
 
 class PlugHubDevice extends HubDevice
 {
@@ -36,6 +37,13 @@ class PlugHubDevice extends HubDevice
 		// }
 
 		const dd = this.getData();
+		if (/Plug Mini/i.test(dd.type || '') && typeof this.homey.app.getDetectedBLEDevices === 'function')
+		{
+			this.localPower = new PlugMiniLocalFallback({
+				address: dd.id,
+				readLocal: (address) => this.homey.app.getDetectedBLEDevices(undefined, address),
+			});
+		}
 		this.homey.app.registerHomeyWebhook(dd.id).catch(this.error);
 
 		this.log('PlugHubDevice has been initialized');
@@ -107,7 +115,13 @@ class PlugHubDevice extends HubDevice
 				{
 					this.setCapabilityValue('onoff', data.power === 'on').catch(this.error);
 				}
-				if (data.electricCurrent !== undefined)
+				const useLocal = this.localPower && cloudPowerSuspect(data);
+				if (useLocal)
+				{
+					// Cloud is returning the stuck zero pattern; don't record it as real readings.
+					await this.applyLocalPower(data.weight);
+				}
+				else if (data.electricCurrent !== undefined)
 				{
 					// SwitchBot reports electricCurrent in milliAmps (per the Plug Mini (US)
 					// API docs) but Homey's measure_current capability expects Amps.
@@ -118,7 +132,7 @@ class PlugHubDevice extends HubDevice
 				// 'weight' is the instantaneous power draw in Watts. Only the metering plugs
 				// (Plug Mini US/JP) report it, so the capability is added on demand and the
 				// plain Plug is left alone. Homey Energy derives cumulative kWh from this.
-				if (typeof data.weight === 'number')
+				if (!useLocal && typeof data.weight === 'number')
 				{
 					if (!this.hasCapability('measure_power'))
 					{
@@ -133,7 +147,31 @@ class PlugHubDevice extends HubDevice
 		{
 			this.homey.app.updateLog(`Plug getHubDeviceValues: ${this.homey.app.varToString(err.message)}`, 0, 'hub');
 			this.setWarning(err.message).catch(this.error);
+			if (this.localPower) await this.applyLocalPower();
 		}
+	}
+
+	async applyLocalPower(cloudWeight)
+	{
+		const local = await this.localPower.read();
+		if (!local)
+		{
+			// Local frames expire: after 15 minutes without one, report the cloud value again.
+			if (Date.now() - (this.localPowerAt || 0) > 15 * 60 * 1000 && typeof cloudWeight === 'number'
+				&& this.hasCapability('measure_power'))
+			{
+				await this.setCapabilityValue('measure_power', cloudWeight).catch(this.error);
+			}
+			return false;
+		}
+		this.localPowerAt = Date.now();
+		if (!this.hasCapability('measure_power'))
+		{
+			await this.addCapability('measure_power').catch(this.error);
+		}
+		await this.setCapabilityValue('measure_power', local.watts).catch(this.error);
+		this.homey.app.updateLog(`Plug ${this.getName()} local BLE power ${local.watts} W (cloud reading stale)`, 2, 'hub');
+		return true;
 	}
 
 	async pollHubDeviceValues()
