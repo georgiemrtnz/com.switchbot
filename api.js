@@ -2,7 +2,42 @@
 
 'use strict';
 
+const { installedPlugAddress } = require('./lib/plug-mini-ble-diagnostic');
+
 module.exports = {
+	async recoverPresenceReceiver({ homey })
+	{
+		const { app } = homey;
+		if (app.homeyWebhookRegistrationRunning) return { accepted: false, reason: 'Registration already running' };
+		const last = Date.parse(app.webhookDiagnostics.lastRecoveryAt || '');
+		if (Date.now() - last < 30 * 60000) return { accepted: false, reason: 'Recovery cooldown' };
+		if (app.homeyWebhook && !app.webhookDiagnostics.lastRegistrationError) return { accepted: false, reason: 'No confirmed receiver fault' };
+		app.webhookDiagnostics.lastRecoveryAt = new Date().toISOString();
+		await app.doWebhookReg();
+		return { accepted: true, receiverPresent: Boolean(app.homeyWebhook), error: app.webhookDiagnostics.lastRegistrationError || null };
+	},
+	async getPresenceDiagnostics({ homey })
+	{
+		const devices = [];
+		for (const driver of Object.values(homey.drivers.getDrivers()))
+		{
+			for (const device of Object.values(driver.getDevices()))
+			{
+				if (typeof device.getPresenceDiagnostics === 'function') devices.push(device.getPresenceDiagnostics());
+			}
+		}
+		return {
+			generatedAt: new Date().toISOString(),
+			polling: homey.app.hubPollingStatus || null,
+			webhook: {
+				...homey.app.webhookDiagnostics,
+				registrationInProgress: Boolean(homey.app.homeyWebhookRegistrationRunning),
+				receiverPresent: Boolean(homey.app.homeyWebhook),
+				registeredDeviceIds: [...(homey.app.devicesMACs || [])],
+			},
+			devices,
+		};
+	},
 	async getLog({ homey, query })
 	{
 		return homey.app.diagLog;
@@ -42,6 +77,12 @@ module.exports = {
 			return { initialising: true, devices: [] };
 		}
 
+		if (query?.plugDeviceId !== undefined)
+		{
+			const address = installedPlugAddress(homey.drivers, query.plugDeviceId);
+			if (!address) return { status: 'unknown_plug' };
+			return homey.app.getDetectedBLEDevices(undefined, address);
+		}
 		return { initialising: false, devices: await homey.app.getDetectedBLEDevices() };
 	},
 	async getAllDetectedBLEDevices({ homey, query })

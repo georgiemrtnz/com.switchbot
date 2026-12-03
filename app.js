@@ -8,15 +8,16 @@ if (process.env.DEBUG === '1')
 	require('inspector').open(9224, '0.0.0.0', true);
 }
 
+const { observePlugMini } = require('./lib/plug-mini-ble-diagnostic');
 const Homey = require('homey');
 const fs = require('fs').promises;
 const path = require('path');
 const tls = require('tls');
 const { OAuth2App } = require('homey-oauth2app');
-const nodemailer = require('nodemailer');
 const HubInterface = require('./lib/hub_interface');
 const BLEHubInterface = require('./lib/ble_hub_interface');
 const SwitchBotOAuth2Client = require('./lib/SwitchBotOAuth2Client');
+const ensureWebhookHealth = require('./lib/webhook-health');
 
 // The diagnostic mail server presents a long-lived self-signed certificate
 // (Synology, valid 2020-04-01 to 2039-12-18), so public CA validation cannot
@@ -47,11 +48,46 @@ function createPinnedMailSocket(options, callback)
 	return socket;
 }
 
+// nodemailer is only needed by the user-triggered diagnostic email actions, so
+// load it on first use instead of keeping it resident in every app process.
+let nodemailerModule = null;
+function getNodemailer()
+{
+	if (!nodemailerModule)
+	{
+		// eslint-disable-next-line global-require
+		nodemailerModule = require('nodemailer');
+	}
+	return nodemailerModule;
+}
+
+// Each send creates its own pooled transporter; close it afterwards so no idle
+// SMTP pool socket outlives the send.
+async function sendDiagnosticMail(transportOptions, message)
+{
+	const transporter = getNodemailer().createTransport(transportOptions);
+	try
+	{
+		return await transporter.sendMail(message);
+	}
+	finally
+	{
+		transporter.close();
+	}
+}
+
 const MINIMUM_POLL_INTERVAL = 15; // in Seconds
 const SECONDS_PER_DAY = 86400;
 const DAILY_API_QUOTA = 10000;
-const COMMAND_API_OVERHEAD = 500;
-const POLLING_DAILY_BUDGET = DAILY_API_QUOTA - COMMAND_API_OVERHEAD;
+// Polling is only a backup to webhooks, so it may use half the shared daily
+// quota. The rest covers commands, app restarts (each re-reads every device)
+// and anything else on the same SwitchBot account. With 9,500 for polling the
+// quota ran out on Oct 5 2026 and every command failed with 429 for hours.
+const POLLING_DAILY_BUDGET = Math.floor(DAILY_API_QUOTA * 0.5);
+// After a 429, stop polling for a while instead of spending more rejected calls.
+const RATE_LIMIT_PAUSE_MS = 30 * 60 * 1000;
+// Timeline/push warning threshold for the shared daily quota.
+const QUOTA_WARNING_CALLS = 8000;
 const BLE_POLLING_INTERVAL = 30000; // in milliSeconds
 const BLE_ADVERTISEMENT_RATE_LIMIT_MS = 5000;
 const BLE_ADVERTISEMENT_STALE_POLL_MS = 120000;
@@ -218,13 +254,44 @@ class MyApp extends OAuth2App
 		}, 5000);
 	}
 
+	// Called wherever SwitchBot answers 429 / "Rate Limited".
+	noteRateLimited()
+	{
+		const now = Date.now();
+		if (!(this.rateLimitedUntil > now))
+		{
+			this.updateLog(`SwitchBot rate limit reached (${this.apiCalls} API calls today); pausing hub polling for ${RATE_LIMIT_PAUSE_MS / 60000} minutes`, 0, 'hub');
+		}
+		this.rateLimitedUntil = now + RATE_LIMIT_PAUSE_MS;
+	}
+
+	isRateLimited()
+	{
+		return this.rateLimitedUntil > Date.now();
+	}
+
 	incrementApiCalls(increment = 1)
 	{
 		const value = Number.parseInt(increment, 10);
 		const step = Number.isFinite(value) && (value > 0) ? value : 1;
 		this.apiCalls = this.toPositiveInteger(this.apiCalls, 0) + step;
 		this.persistApiCalls();
+		this.maybeWarnQuotaLow();
 		return this.apiCalls;
+	}
+
+	// Warn once per day, before commands start failing, when the shared
+	// SwitchBot quota is running low.
+	maybeWarnQuotaLow()
+	{
+		if (this.apiCalls < QUOTA_WARNING_CALLS || this.quotaWarningSent) return;
+		this.quotaWarningSent = true;
+		const text = `SwitchBot has used ${this.apiCalls} of ${DAILY_API_QUOTA} cloud API calls today. `
+			+ 'SwitchBot commands will fail if the daily limit is reached.';
+		this.updateLog(text, 0, 'hub');
+		Promise.resolve()
+			.then(() => this.homey.notifications.createNotification({ excerpt: text }))
+			.catch((err) => this.updateLog(`Could not send quota warning: ${err.message}`, 0, 'hub'));
 	}
 
 	formatRateLimitErrorMessage(message)
@@ -263,6 +330,7 @@ class MyApp extends OAuth2App
 
 	getWebhookAuthMode()
 	{
+		if (this.openToken && this.openSecret) return 'API token';
 		const oAuth2Client = this.getFirstSavedOAuth2Client();
 		if (oAuth2Client)
 		{
@@ -504,6 +572,7 @@ class MyApp extends OAuth2App
 		this.blePolling = false;
 		this.bleBusy = false;
 		this.devicesMACs = [];
+		this.webhookDiagnostics = { startedAt: new Date().toISOString() };
 		this.homeyWebhookRegTimerID = null;
 		this.switchBotWebhookTimerID = null;
 		this.apiCallsPersistTimer = null;
@@ -564,33 +633,23 @@ class MyApp extends OAuth2App
 
 		this.hub = new HubInterface(this.homey);
 
-		try
-		{
-			this.homeyID = await this.homey.cloud.getHomeyId();
-		}
-		catch (err)
-		{
-			this.homeyID = 'unknown-homey';
-			this.updateLog(`Failed to get Homey ID at startup: ${err.message}`, 0, 'all');
-		}
+		// Cloud identity is useful for diagnostics, but it must never prevent
+		// the local automation app from becoming ready. The cloud API can wait
+		// indefinitely while Homey is rate-limited or reconnecting.
+		this.homeyID = 'unknown-homey';
+		this.homey.cloud.getHomeyId()
+			.then((homeyID) =>
+			{
+				this.homeyID = homeyID;
+				this.homeyHash = this.hashCode(homeyID).toString();
+			})
+			.catch((err) => this.updateLog(`Failed to get Homey ID at startup: ${err.message}`, 0, 'all'));
 
 		// Webhook setup starts when a hub/cloud device registers for webhook updates.
 		this.updateLog('SwitchBot webhook setup deferred until a hub/cloud device is registered', 1, 'all');
 
 		this.homeyHash = this.homeyID;
 		this.homeyHash = this.hashCode(this.homeyHash).toString();
-
-		try
-		{
-			this.homeyIP = await this.homey.cloud.getLocalAddress();
-		}
-		catch (err)
-		{
-			// For cloud debugging only
-			this.logLevel = 0;
-			this.safeSetSetting('logLevel', this.logLevel);
-			this.homeyIP = null;
-		}
 
 		// Callback for app settings changed
 		this.homey.settings.on('set', async (setting) =>
@@ -640,19 +699,17 @@ class MyApp extends OAuth2App
 		// Set to true to enable use of my BLE hub (WIP)
 		this.BLEHub = null;
 
-		try
-		{
-			this.homeyIP = await this.homey.cloud.getLocalAddress();
-			if (this.homeyIP)
+		this.homeyIP = null;
+		this.homey.cloud.getLocalAddress()
+			.then((homeyIP) =>
 			{
-				this.BLEHub = new BLEHubInterface(this.homey, this.homeyIP);
-			}
-		}
-		catch (err)
-		{
-			// Homey cloud or Bridge so no LAN access
-			this.homeyIP = null;
-		}
+				if (homeyIP)
+				{
+					this.homeyIP = homeyIP;
+					this.BLEHub = new BLEHubInterface(this.homey, homeyIP);
+				}
+			})
+			.catch(() => undefined);
 
 		this.onHubPoll = this.onHubPoll.bind(this);
 		this.hubDevices = 0;
@@ -1234,6 +1291,7 @@ class MyApp extends OAuth2App
 	resetAPICount()
 	{
 		this.apiCalls = 0;
+		this.quotaWarningSent = false;
 		this.persistApiCalls(true);
 
 		// Set timer to reset the count at midnight
@@ -1657,7 +1715,7 @@ class MyApp extends OAuth2App
 			throw new Error('No unsupported devices to send');
 		}
 
-		const transporter = nodemailer.createTransport({
+		const response = await sendDiagnosticMail({
 			pool: true,
 			maxConnections: 1,
 			host: Homey.env.MAIL_HOST,
@@ -1665,8 +1723,7 @@ class MyApp extends OAuth2App
 			secure: true,
 			auth: { user: Homey.env.MAIL_USER, pass: Homey.env.MAIL_SECRET },
 			getSocket: createPinnedMailSocket,
-		});
-		const response = await transporter.sendMail({
+		}, {
 			from: `"Homey User" <${Homey.env.MAIL_USER}>`,
 			to: Homey.env.MAIL_RECIPIENT,
 			subject: `SwitchBot unsupported devices (${this.homeyHash} : ${Homey.manifest.version})`,
@@ -1816,8 +1873,8 @@ class MyApp extends OAuth2App
 
 				subject += `(${this.homeyHash} : ${Homey.manifest.version})`;
 
-				// create reusable transporter object using the default SMTP transport
-				const transporter = nodemailer.createTransport(
+				// create a transporter for this send (closed after sending) and send mail
+				const response = await sendDiagnosticMail(
 					{
 						pool: true,
 						maxConnections: 1,
@@ -1832,10 +1889,6 @@ class MyApp extends OAuth2App
 						},
 						getSocket: createPinnedMailSocket,
 					},
-				);
-
-				// send mail with defined transport object
-				const response = await transporter.sendMail(
 					{
 						from: `"Homey User" <${Homey.env.MAIL_USER}>`, // sender address
 						to: Homey.env.MAIL_RECIPIENT, // list of receivers
@@ -2019,12 +2072,16 @@ class MyApp extends OAuth2App
 
 	async processWebhookMessage(message)
 	{
+		this.webhookDiagnostics = this.webhookDiagnostics || {};
+		this.webhookDiagnostics.lastMessageAt = new Date().toISOString();
+		this.webhookDiagnostics.messages = (this.webhookDiagnostics.messages || 0) + 1;
 		this.updateLog(`Got a webhook message! ${this.varToString(message)}`, 1, 'hub');
 
 		// Determine which devices should receive the webhook message.
 		const directDevices = this.getWebhookDispatchDevices(message);
 		if (directDevices.length === 0)
 		{
+			this.webhookDiagnostics.unmatchedMessages = (this.webhookDiagnostics.unmatchedMessages || 0) + 1;
 			// No devices were found to handle the webhook message. Log diagnostic information for debugging.
 			const context = message && message.context ? message.context : (message || {});
 			const ignoredKeys = new Set();
@@ -2271,8 +2328,35 @@ class MyApp extends OAuth2App
 	async doWebhookReg()
 	{
 		this.homeyWebhookRegTimerID = null;
+		if (this.homeyWebhookRegistrationRunning)
+		{
+			this.homeyWebhookRegistrationPending = true;
+			return;
+		}
+
+		this.homeyWebhookRegistrationRunning = true;
+		try
+		{
+			await this.registerHomeyWebhookSnapshot();
+		}
+		finally
+		{
+			this.homeyWebhookRegistrationRunning = false;
+			if (this.homeyWebhookRegistrationPending)
+			{
+				this.homeyWebhookRegistrationPending = false;
+				if (this.homeyWebhookRegTimerID) this.homey.clearTimeout(this.homeyWebhookRegTimerID);
+				this.homeyWebhookRegTimerID = this.homey.setTimeout(() => this.doWebhookReg(), 2000);
+			}
+		}
+	}
+
+	async registerHomeyWebhookSnapshot()
+	{
+		this.webhookDiagnostics = this.webhookDiagnostics || {};
+		this.webhookDiagnostics.lastRegistrationAttemptAt = new Date().toISOString();
 		const data = {
-			$keys: this.devicesMACs,
+			$keys: [...this.devicesMACs],
 		};
 
 		// Setup the webhook call back to receive push notifications
@@ -2289,6 +2373,7 @@ class MyApp extends OAuth2App
 			}
 			catch (err)
 			{
+				this.webhookDiagnostics.lastRegistrationError = this.redactSensitiveLogData(err.message);
 				this.updateLog(`Homey Webhook failed to unregister, Error: ${err.message}`, 0, 'hub');
 
 				// Try again later with exponential backoff
@@ -2332,10 +2417,14 @@ class MyApp extends OAuth2App
 			});
 
 			this.updateLog(`Homey Webhook registered for devices ${this.homey.app.varToString(data)}`, 1, 'hub');
+			this.webhookDiagnostics.registeredAt = new Date().toISOString();
+			this.webhookDiagnostics.registeredDeviceCount = data.$keys.length;
+			this.webhookDiagnostics.lastRegistrationError = null;
 			this.webhookRetryCount = 0;
 		}
 		catch (err)
 		{
+			this.webhookDiagnostics.lastRegistrationError = this.redactSensitiveLogData(err.message);
 			this.updateLog(`Homey Webhook registration failed for devices ${this.homey.app.varToString(data)}, Error: ${err.message}`, 0, 'hub');
 
 			// Exponential backoff with jitter and cap
@@ -2353,83 +2442,39 @@ class MyApp extends OAuth2App
 
 	async ensureSwitchBotWebhook()
 	{
+		this.webhookDiagnostics = this.webhookDiagnostics || {};
+		this.webhookDiagnostics.lastProviderCheckAt = new Date().toISOString();
+		this.webhookDiagnostics.providerCheckInProgress = true;
 		try
 		{
-			let webhookClient = this.getFirstSavedOAuth2Client();
-			let webhookClientType = 'OAuth2';
+			// Match the status-poll credential selection when both auth modes exist.
+			const webhookClient = this.openToken && this.openSecret ? this.hub : this.getFirstSavedOAuth2Client();
+			const webhookClientType = this.openToken && this.openSecret ? 'API token' : 'OAuth2';
+			this.webhookDiagnostics.authMode = webhookClientType;
 
 			if (!webhookClient)
 			{
-				if (this.openToken && this.openSecret)
-				{
-					webhookClient = this.hub;
-					webhookClientType = 'API token';
-					this.homey.app.updateLog('No OAuth client available, using API token/secret for SwitchBot webhook', 1, 'hub');
-				}
-				else
-				{
-					this.homey.app.updateLog('No OAuth client or API token/secret available to register the SwitchBot webhook', 0, 'hub');
-					return false;
-				}
+				throw new Error('No authentication available for SwitchBot webhook');
 			}
-
-			if (webhookClient)
-			{
-				// Fetch any exitsing webhook
-				const response1 = await webhookClient.getWebhook();
-				if (response1)
-				{
-					if (!response1.statusCode || response1.statusCode === 100)
-					{
-						// We got a valid response so make sure it is the correct webhook
-						const body = response1.body ? response1.body : response1;
-						if (body.urls && Array.isArray(body.urls) && body.urls.length > 0)
-						{
-							if (body.urls[0].localeCompare(Homey.env.WEBHOOK_URL, 'en', { sensitivity: 'base' }) === 0)
-							{
-								this.homey.app.updateLog(`SwitchBot webhook already registered (${webhookClientType})`, 1, 'hub');
-								return true;
-							}
-
-							// Delete the current web hook so we can replace it with ours
-							const response2 = await webhookClient.deleteWebhook(body.urls[0]);
-							if (response2)
-							{
-								if (response2.statusCode && response2.statusCode !== 100)
-								{
-									this.homey.app.updateLog(`Delete webhook failed\nInvalid response code: ${response2.statusCode}\nMessage: ${response2.message}`, 0, 'hub');
-									return false;
-								}
-
-								this.homey.app.updateLog(`Deleted old webhook (${webhookClientType})`, 3, 'hub');
-							}
-						}
-						else
-						{
-							this.homey.app.updateLog(`No existing SwitchBot webhook found (${webhookClientType})`, 3, 'hub');
-						}
-					}
-				}
-
-				const response = await webhookClient.setWebhook(Homey.env.WEBHOOK_URL);
-				if (response)
-				{
-					if (!response.statusCode || response.statusCode !== 100)
-					{
-						this.homey.app.updateLog(`Invalid response code: ${response.statusCode}\nMessage: ${response.message}`, 0, 'hub');
-						return false;
-					}
-					this.homey.app.updateLog(`Registered SwitchBot webhook (${webhookClientType})`, 1, 'hub');
-					return true;
-				}
-				this.homey.app.updateLog(`No response when registering the SwitchBot webhook (${webhookClientType})`, 0, 'hub');
-				return false;
-			}
+			const health = await ensureWebhookHealth(webhookClient, Homey.env.WEBHOOK_URL);
+			this.webhookDiagnostics.providerEnabled = health.enabled;
+			this.webhookDiagnostics.providerDeviceList = health.deviceList;
+			if (health.created || health.repaired) this.webhookDiagnostics.lastProviderRepairAt = new Date().toISOString();
+			this.webhookDiagnostics.lastProviderSuccessAt = new Date().toISOString();
+			this.webhookDiagnostics.lastProviderError = null;
+			this.homey.app.updateLog(`SwitchBot webhook verified (${webhookClientType})`, 1, 'hub');
+			return true;
 		}
 		catch (err)
 		{
 			const errorMessage = this.formatRateLimitErrorMessage(err && err.message ? err.message : err);
+			this.webhookDiagnostics.lastProviderError = this.redactSensitiveLogData(errorMessage);
 			this.homey.app.updateLog(`Invalid response: ${errorMessage}`, 0, 'hub');
+		}
+		finally
+		{
+			this.webhookDiagnostics.providerCheckInProgress = false;
+			this.webhookDiagnostics.lastProviderCheckFinishedAt = new Date().toISOString();
 		}
 
 		return false;
@@ -2506,6 +2551,7 @@ class MyApp extends OAuth2App
 
 		// setup to call this function again after the timer expires to ensure the webhook is always registered
 		this.switchBotWebhookTimerID = this.homey.setTimeout(() => this.setupSwitchBotWebhook(), timer);
+		this.webhookDiagnostics.nextProviderCheckAt = new Date(Date.now() + timer).toISOString();
 	}
 
 	/**
@@ -2800,7 +2846,8 @@ class MyApp extends OAuth2App
 
 	async onHubPoll()
 	{
-		this.homey.app.updateLog(`Polling hub: ${this.homey.app.apiCalls} API calls today`, 'hub');
+		this.hubPollingStatus = { startedAt: new Date().toISOString(), finishedAt: null, nextPollAt: null };
+		this.homey.app.updateLog(`Polling hub: ${this.homey.app.apiCalls} API calls today`, 2, 'hub');
 		if (this.timerHubID)
 		{
 			this.homey.clearTimeout(this.timerHubID);
@@ -2829,6 +2876,15 @@ class MyApp extends OAuth2App
 			this.hubAuthMissingLogged = false;
 		}
 
+		if (this.isRateLimited())
+		{
+			const waitMs = this.rateLimitedUntil - Date.now();
+			this.hubPollingStatus = { ...this.hubPollingStatus, finishedAt: new Date().toISOString(),
+				nextPollAt: new Date(this.rateLimitedUntil).toISOString(), pausedForRateLimit: true };
+			this.timerHubID = this.homey.setTimeout(this.onHubPoll, waitMs);
+			return;
+		}
+
 		let totalHuBDevices = 0;
 
 		const drivers = this.homey.drivers.getDrivers();
@@ -2837,6 +2893,11 @@ class MyApp extends OAuth2App
 			const devices = driver.getDevices();
 			for (const device of Object.values(devices))
 			{
+				if (this.isRateLimited())
+				{
+					// Quota hit mid-cycle: stop spending rejected calls on the rest.
+					break;
+				}
 				if (device.pollHubDeviceValues)
 				{
 					try
@@ -2856,13 +2917,30 @@ class MyApp extends OAuth2App
 			}
 		}
 
+		if (this.isRateLimited())
+		{
+			// Always resume after the pause, even if no device finished this cycle.
+			this.hubPollingStatus = { ...this.hubPollingStatus, finishedAt: new Date().toISOString(),
+				nextPollAt: new Date(this.rateLimitedUntil).toISOString(), pausedForRateLimit: true };
+			this.timerHubID = this.homey.setTimeout(this.onHubPoll, this.rateLimitedUntil - Date.now());
+			return;
+		}
+
 		if (totalHuBDevices > 0)
 		{
 			const minimumIntervalMs = MINIMUM_POLL_INTERVAL * 1000;
 			const quotaIntervalMs = Math.ceil((SECONDS_PER_DAY * 1000 * totalHuBDevices * this.numConnections) / POLLING_DAILY_BUDGET);
 			const nextInterval = Math.max(minimumIntervalMs, quotaIntervalMs);
 
-			this.homey.app.updateLog(`Next HUB polling interval = ${nextInterval / 1000}s for ${totalHuBDevices} active devices across ${this.numConnections} Homey account connection(s): ${this.homey.app.apiCalls} API calls today`, 'hub');
+			this.hubPollingStatus = {
+				...this.hubPollingStatus,
+				finishedAt: new Date().toISOString(),
+				nextPollAt: new Date(Date.now() + nextInterval).toISOString(),
+				intervalSeconds: nextInterval / 1000,
+				devices: totalHuBDevices,
+				connections: this.numConnections,
+			};
+			this.homey.app.updateLog(`Next HUB polling interval = ${nextInterval / 1000}s for ${totalHuBDevices} active devices across ${this.numConnections} Homey account connection(s): ${this.homey.app.apiCalls} API calls today`, 2, 'hub');
 			this.timerHubID = this.homey.setTimeout(this.onHubPoll, nextInterval);
 		}
 	}
@@ -4258,7 +4336,7 @@ class MyApp extends OAuth2App
 	}
 
 	// Actively scan for nearby SwitchBot BLE advertisements, independent of any cloud account or paired devices.
-	async getDetectedBLEDevices(scanDurationMs = 8000)
+	async getDetectedBLEDevices(scanDurationMs = 8000, plugAddress = null)
 	{
 		// The startup discovery owns the radio first; joining in would only fight it for airtime.
 		await this.whenInitialBLEDiscoveryComplete();
@@ -4272,8 +4350,17 @@ class MyApp extends OAuth2App
 			waited += 250;
 		}
 
-		if (this.bleBusy || this.bleDiscovery)
+		const scanUnavailable = () => this.bleBusy || this.bleDiscovery || (plugAddress && (
+			this.bleAdvertisementsEnabled || this.bleAdvertisementSubscriptions.size
+			|| this.bleAdvertisementSubscriptionPending.size));
+		if (!scanUnavailable())
 		{
+			// Give an in-flight maintenance find time to release the radio.
+			await this.Delay(250);
+		}
+		if (scanUnavailable())
+		{
+			if (plugAddress) return { status: 'busy' };
 			// Still busy (e.g. pairing scan in progress); return the last known results instead of colliding with it.
 			this.updateLog('getDetectedBLEDevices skipped: BLE radio busy, returning cached results', 1, 'ble');
 			if (this.detectedBLEDevicesCache && this.detectedBLEDevicesCache.length > 0)
@@ -4284,9 +4371,6 @@ class MyApp extends OAuth2App
 			return this.buildDetectedBLEDeviceRowsFromCache();
 		}
 
-		// Give the maintenance poll a moment to release the radio before claiming it, so its in-flight
-		// homey.ble.find() calls finish rather than overlapping the first scan pass.
-		await this.Delay(250);
 
 		// Claim the radio for the whole scan. Without this, onBLEPoll() runs concurrently and its
 		// per-device homey.ble.find() calls replace the cached advertisements of paired BLE devices
@@ -4294,7 +4378,9 @@ class MyApp extends OAuth2App
 		this.bleBusy = true;
 		try
 		{
-			return await this.runDetectedBLEDevicesScan(scanDurationMs);
+			return plugAddress
+				? await observePlugMini(this.homey.ble, plugAddress)
+				: await this.runDetectedBLEDevicesScan(scanDurationMs);
 		}
 		finally
 		{
@@ -4710,107 +4796,82 @@ class MyApp extends OAuth2App
 		{
 			this.bleBusy = true;
 			this.blePolling = true;
-			this.updateLog('\r\n------ Polling BLE Starting ------', 'hub');
-
-			const promises = [];
-			const nowMs = Date.now();
-			let staleFallbackPolls = 0;
-
-			// Work out what needs polling before touching the radio, so the advertisement monitors are
-			// only disturbed when there is actually something to poll.
-			const devicesToPoll = [];
-			const registeredDevices = this.getBLERegisteredDevices();
-			for (const [deviceKey, device] of registeredDevices)
-			{
-				if (!device || !device.getDeviceValues || !this.bleRegisteredDevices.has(deviceKey))
-				{
-					continue;
-				}
-
-				// Ensure the device always has a statistics entry, even if this poll ends up being skipped (e.g. covered by a BLE hub).
-				const state = this.getOrCreateBLEAdvertisementDeviceState(deviceKey, device);
-
-				if (this.blePollingFallbackDevices.has(deviceKey) || !this.bleAdvertisementSupported)
-				{
-					devicesToPoll.push([deviceKey, device, state]);
-					continue;
-				}
-
-				const lastSeenAt = Math.max(state.localSeenAt || 0, state.parsedSeenAt || 0);
-				if (!lastSeenAt || ((nowMs - lastSeenAt) >= BLE_ADVERTISEMENT_STALE_POLL_MS))
-				{
-					staleFallbackPolls++;
-					devicesToPoll.push([deviceKey, device, state]);
-				}
-			}
-
-			// Active advertisement monitors stop discover()/find() from returning service data for the
-			// devices they cover, which breaks the polling fallback. Release them for the poll.
-			const pausedBleIds = devicesToPoll.length > 0 ? await this.pauseBLEAdvertisementSubscriptions() : [];
+			let pausedBleIds = [];
 			try
 			{
-				// Run discovery to fetch new data when available, but continue fallback polling if not.
-				if (this.homey.ble && (typeof this.homey.ble.discover === 'function'))
+				const devicesToPoll = [];
+				const nowMs = Date.now();
+				for (const [deviceKey, device] of this.getBLERegisteredDevices())
 				{
-					try
+					if (!device || !device.getDeviceValues || !this.bleRegisteredDevices.has(deviceKey)) continue;
+					const state = this.getOrCreateBLEAdvertisementDeviceState(deviceKey, device);
+					// Only usable state updates suppress fallback polling. Empty advertisements do not.
+					const lastParsedSeenAt = state.parsedSeenAt || 0;
+					if (this.blePollingFallbackDevices.has(deviceKey) || !this.bleAdvertisementSupported
+						|| !lastParsedSeenAt || nowMs - lastParsedSeenAt >= BLE_ADVERTISEMENT_STALE_POLL_MS)
 					{
-						await this.homey.ble.discover(['cba20d00224d11e69fb80002a5d5c51b'], 2000);
-						this.updateLog('BLE Finished Discovery', 'hub');
+						devicesToPoll.push([deviceKey, device, state]);
 					}
-					catch (discoverErr)
-					{
-						this.updateLog(`BLE discovery unavailable during poll: ${discoverErr.message}. Continuing fallback polling.`, 1, 'ble');
-					}
-				}
-				else if (!this.bleDiscoverUnavailableLogged)
-				{
-					this.bleDiscoverUnavailableLogged = true;
-					this.updateLog('BLE discovery API unavailable on this Homey, using fallback polling only.', 1, 'ble');
 				}
 
+				if (devicesToPoll.length > 0)
+				{
+					// Monitors hide service data from discover/find; release them only for necessary polls.
+					pausedBleIds = await this.pauseBLEAdvertisementSubscriptions();
+					if (this.homey.ble && typeof this.homey.ble.discover === 'function')
+					{
+						try
+						{
+							await this.homey.ble.discover(['cba20d00224d11e69fb80002a5d5c51b'], 2000);
+						}
+						catch (err)
+						{
+							this.updateLog(`BLE discovery unavailable: ${err.message}. Continuing fallback polling.`, 1, 'ble');
+						}
+					}
+				}
+
+				// Preserve serial access to Homey's single BLE radio.
 				for (const [deviceKey, device, state] of devicesToPoll)
 				{
-					promises.push(device.getDeviceValues().catch((pollErr) => {
-						this.recordBLEDeviceError(deviceKey, pollErr);
-						state.pollCount = Number(state.pollCount || 0) + 1;
-					}));
+					if (!this.bleRegisteredDevices.has(deviceKey)) continue;
+					state.pollCount = Number(state.pollCount || 0) + 1;
+					try
+					{
+						await device.getDeviceValues();
+					}
+					catch (err)
+					{
+						this.recordBLEDeviceError(deviceKey, err);
+					}
 				}
-
-				if (staleFallbackPolls > 0)
-				{
-					this.updateLog(`BLE stale-subscription fallback polling for ${staleFallbackPolls} device(s)`, 1, 'ble');
-				}
-
-				this.updateLog('Polling BLE: waiting for devices to update', 'hub');
-				await Promise.all(promises);
 			}
 			catch (err)
 			{
-				this.updateLog(`BLE Polling Error: ${err.message}`, 'hub');
+				this.updateLog(`BLE Polling Error: ${err.message}`, 0, 'ble');
 			}
 			finally
 			{
-				await this.resumeBLEAdvertisementSubscriptions(pausedBleIds);
+				try
+				{
+					await this.resumeBLEAdvertisementSubscriptions(pausedBleIds);
+				}
+				catch (err)
+				{
+					this.updateLog(`BLE monitor resume failed: ${err.message}`, 0, 'ble');
+				}
+				this.blePolling = false;
+				this.bleBusy = false;
 			}
-
-			this.blePolling = false;
-			this.bleBusy = false;
-			this.updateLog('------ Polling BLE Finished ------\r\n', 'hub');
-		}
-		else
-		{
-			this.updateLog('Polling BLE skipped while discovery in progress\r\n', 'hub');
 		}
 
 		if (this.bleRegisteredDevices.size > 0)
 		{
-			this.updateLog(`Next BLE polling interval = ${BLE_POLLING_INTERVAL}`, 'hub');
 			this.bleTimerID = this.homey.setTimeout(this.onBLEPoll, BLE_POLLING_INTERVAL);
 		}
 		else
 		{
 			this.bleTimerID = null;
-			this.updateLog('BLE polling stopped: no registered BLE devices', 'hub');
 		}
 	}
 

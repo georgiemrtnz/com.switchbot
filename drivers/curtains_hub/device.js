@@ -4,6 +4,10 @@
 
 const HubDevice = require('../hub_device');
 
+// Upper bound on how long a Homey close waits for its confirming stationary
+// reading. Polls can be minutes apart (rate-limit pauses), so this is generous.
+const CLOSE_CONFIRM_MAX_MS = 6 * 60 * 60 * 1000;
+
 class CurtainsHubDevice extends HubDevice
 {
 
@@ -12,6 +16,9 @@ class CurtainsHubDevice extends HubDevice
 	 */
 	async onInit()
 	{
+		// Curtain3 groups are rejected by SwitchBot's legacy API-token command
+		// endpoint ("not support device type") but are supported by OAuth.
+		this.preferOAuthCommands = true;
 		await super.onInit();
 
 		if (this.hasCapability('open_close'))
@@ -51,6 +58,8 @@ class CurtainsHubDevice extends HubDevice
 		// {
 		// 	this.setUnavailable(err.message);
 		// }
+		this.restoreCloseEndpointLatch();
+
 		this.registerCapabilityListener('windowcoverings_closed', this.onCapabilityopenClose.bind(this));
 		this.registerCapabilityListener('windowcoverings_set', this.onCapabilityPosition.bind(this));
 		this.registerCapabilityListener('windowcoverings_state', this.onCapabilityState.bind(this));
@@ -107,14 +116,10 @@ class CurtainsHubDevice extends HubDevice
 	// this method is called when the Homey device switches the device on or off
 	async onCapabilityopenClose(value, opts)
 	{
-		value = value ? 1 : 0;
-
-		if (this.invertPosition)
-		{
-			value = 1 - value;
-		}
-
-		return this.runToPos(value * 100, this.motionMode);
+		// Homey's boolean is true when closed, while its position capability is
+		// expressed as 0 = closed and 1 = open.
+		const homeyPosition = value ? 0 : 1;
+		return this.runToPos(this.homeyPositionToSwitchBot(homeyPosition), this.motionMode, value === true);
 	}
 
 	// this method is called when the Homey device has requested a position change ( 0 to 1)
@@ -131,12 +136,7 @@ class CurtainsHubDevice extends HubDevice
 			mode = 1;
 		}
 
-		if (this.invertPosition)
-		{
-			value = 1 - value;
-		}
-
-		return this.runToPos(value * 100, mode);
+		return this.runToPos(this.homeyPositionToSwitchBot(value), mode, value === 0);
 	}
 
 	async onCapabilityState(value, opts)
@@ -195,12 +195,88 @@ class CurtainsHubDevice extends HubDevice
 	 * ---------------------------------------------------------------- */
 	close()
 	{
-		return this._operateCurtain('turnOff', 'default');
+		return this.runCloseCommand();
 	}
 
-	stop()
+	async runCloseCommand()
 	{
-		return this._operateCurtain('pause', 'default');
+		const operation = this._operateCurtain('turnOff', 'default');
+		const commandSequence = this.commandSequence;
+		const result = await operation;
+		if (result !== false && this.commandSequence === commandSequence)
+		{
+			// Long safety bound only; the next stationary reading resolves it.
+			this.pendingCloseUntil = Date.now() + CLOSE_CONFIRM_MAX_MS;
+		}
+		return result;
+	}
+
+	async stop()
+	{
+		const result = await this._operateCurtain('pause', 'default');
+
+		// Curtain3 can acknowledge `pause` without stopping. Re-read its state and,
+		// when it is still moving, command the freshly reported position instead.
+		try
+		{
+			await this.delay(500);
+			const data = await this._getHubDeviceValues();
+			if (data && data.moving && Number.isFinite(Number(data.slidePosition)))
+			{
+				return this.runToPos(Number(data.slidePosition), this.motionMode);
+			}
+		}
+		catch (err)
+		{
+			this.homey.app.updateLog(`Unable to verify Curtain3 pause: ${err.message}`, 1, 'hub');
+		}
+
+		return result;
+	}
+
+	delay(milliseconds)
+	{
+		return new Promise((resolve) => this.homey.setTimeout(resolve, milliseconds));
+	}
+
+	formatMotionMode(mode)
+	{
+		if (mode === 'ff' || mode === '0xff' || Number(mode) === 0xff)
+		{
+			return 'ff';
+		}
+
+		const numericMode = Number(mode);
+		if (numericMode === 0 || numericMode === 1)
+		{
+			return String(numericMode);
+		}
+
+		return 'ff';
+	}
+
+	homeyPositionToSwitchBot(position)
+	{
+		let homeyPosition = Math.min(1, Math.max(0, Number(position)));
+		if (this.invertPosition)
+		{
+			homeyPosition = 1 - homeyPosition;
+		}
+
+		// Homey: 0 = closed, 1 = open. SwitchBot: 0 = open, 100 = closed.
+		return Math.round((1 - homeyPosition) * 100);
+	}
+
+	switchBotPositionToHomey(position)
+	{
+		const switchBotPosition = Math.min(100, Math.max(0, Number(position)));
+		let homeyPosition = 1 - (switchBotPosition / 100);
+		if (this.invertPosition)
+		{
+			homeyPosition = 1 - homeyPosition;
+		}
+
+		return homeyPosition;
 	}
 
 	/* ------------------------------------------------------------------
@@ -214,19 +290,112 @@ class CurtainsHubDevice extends HubDevice
 	 * - Promise object
 	 *   Nothing will be passed to the `resolve()`.
 	 * ---------------------------------------------------------------- */
-	async runToPos(percent, mode = 0xff)
+	async runToPos(percent, mode = 0xff, exactHomeyClose = false)
 	{
-		return this._operateCurtain('setPosition', `0,${mode},${percent}`);
+		const switchBotPosition = Math.min(100, Math.max(0, Math.round(Number(percent))));
+		const operation = this._operateCurtain('setPosition', `0,${this.formatMotionMode(mode)},${switchBotPosition}`);
+		const commandSequence = this.commandSequence;
+		const result = await operation;
+		if (exactHomeyClose && result !== false && this.commandSequence === commandSequence)
+		{
+			// Long safety bound only; the next stationary reading resolves it.
+			this.pendingCloseUntil = Date.now() + CLOSE_CONFIRM_MAX_MS;
+		}
+		return result;
+	}
+
+	// The close-endpoint correction (raw 99 reported as Homey 0) is kept in the
+	// device store so an app restart does not bring back the 1% reading. Only
+	// state changes are written.
+	setCloseEndpointLatched(latched)
+	{
+		const next = latched === true;
+		// An unset latch (fresh instance) is the same state as false: no write.
+		const changed = (this.closeEndpointLatched === true) !== next;
+		this.closeEndpointLatched = next;
+		if (!changed || typeof this.setStoreValue !== 'function') return;
+		const value = next ? { latched: true, at: new Date().toISOString() } : null;
+		Promise.resolve()
+			.then(() => this.setStoreValue('closeEndpointLatch', value))
+			.catch(err => this.error && this.error(err));
+	}
+
+	// A Homey exact close stays pending until the curtain reports a stationary
+	// reading, however long the travel or the next poll/webhook takes. A
+	// stationary reading at the raw 1% endpoint confirms the close (poll or
+	// webhook); a stationary reading anywhere else ends the pending close.
+	applyCloseConfirmation(data, nearClose, fromWebhook = false)
+	{
+		const stationary = fromWebhook ? data.moving !== true : data.moving === false;
+		// Polls carry calibrate and must report it true; webhooks omit it.
+		const calibrated = fromWebhook ? data.calibrate !== false : data.calibrate === true;
+		if (this.pendingCloseUntil > Date.now() && stationary && calibrated && nearClose)
+		{
+			this.setCloseEndpointLatched(true);
+			this.pendingCloseUntil = null;
+		}
+		// Only an explicit stationary poll ends a pending close. Webhooks fire
+		// mid-travel and may omit `moving`, so they must never cancel it.
+		else if (!fromWebhook && stationary && !nearClose)
+		{
+			this.pendingCloseUntil = null;
+		}
+		if (!nearClose || data.moving === true)
+		{
+			this.setCloseEndpointLatched(false);
+		}
+	}
+
+	// Re-arm a stored correction only while Homey still holds the closed
+	// endpoint (0 or the raw 1%). The next poll or webhook keeps it only if the
+	// curtain is still stationary at the endpoint; any other reading clears it.
+	restoreCloseEndpointLatch()
+	{
+		const stored = typeof this.getStoreValue === 'function' ? this.getStoreValue('closeEndpointLatch') : null;
+		if (!stored || stored.latched !== true) return false;
+		const current = typeof this.getCapabilityValue === 'function' ? this.getCapabilityValue('windowcoverings_set') : null;
+		if (typeof current === 'number' && current <= 0.01 + 0.000001)
+		{
+			this.closeEndpointLatched = true;
+			return true;
+		}
+		this.closeEndpointLatched = true;
+		this.setCloseEndpointLatched(false);
+		return false;
 	}
 
 	async _operateCurtain(command, parameter)
 	{
+		this.commandSequence = (this.commandSequence || 0) + 1;
+		this.pendingCloseUntil = null;
+		this.setCloseEndpointLatched(false);
 		this.setCapabilityValue('position', null).catch(this.error);
 		const data = {
 			command,
 			parameter,
 			commandType: 'command',
 		};
+
+		// Curtain3 groups are paired from the shared SwitchBot account rather
+		// than a per-device OAuth session. Resolve that saved account session
+		// directly so `HubDevice` cannot fall back to the legacy API-token route,
+		// which rejects Curtain3 with "not support device type".
+		const oAuth2Client = this.homey.app.getFirstSavedOAuth2Client();
+		if (oAuth2Client)
+		{
+			const dd = this.getData();
+			this.homey.app.updateLog(`Sending ${this.homey.app.varToString(data)} to ${dd.id} using shared OAuth`, 3, 'hub');
+			const response = await oAuth2Client.setDeviceData(dd.id, data);
+			const statusCode = Number.parseInt(response?.statusCode ?? response?.body?.statusCode ?? 100, 10);
+			if (statusCode !== 100)
+			{
+				const message = response?.message ?? response?.body?.message ?? 'Command rejected by SwitchBot';
+				throw new Error(`${statusCode}: ${message}`);
+			}
+
+			this.homey.app.updateLog(`Success sending command to ${dd.id} using shared OAuth`, 2, 'hub');
+			return true;
+		}
 
 		return super.setDeviceData(data);
 	}
@@ -247,19 +416,20 @@ class CurtainsHubDevice extends HubDevice
 	{
 		try
 		{
+			const pollSequence = this.commandSequence;
 			const data = await this._getHubDeviceValues();
+			if (pollSequence !== this.commandSequence) return;
 			if (data)
 			{
 				this.setAvailable();
 				this.homey.app.updateLog(`Curtain Hub got: ${this.homey.app.varToString(data)}`, 3, 'hub');
 
-				let position = data.slidePosition / 100;
-				if (this.invertPosition)
-				{
-					position = 1 - position;
-				}
+				const physicalPosition = this.switchBotPositionToHomey(data.slidePosition);
+				const nearClose = Math.abs(physicalPosition - 0.01) < 0.000001;
+				this.applyCloseConfirmation(data, nearClose);
+				const position = this.closeEndpointLatched && nearClose ? 0 : physicalPosition;
 
-				if (position > 0.5)
+				if (position < 0.5)
 				{
 					this.setCapabilityValue('windowcoverings_closed', true).catch(this.error);
 				}
@@ -268,11 +438,11 @@ class CurtainsHubDevice extends HubDevice
 					this.setCapabilityValue('windowcoverings_closed', false).catch(this.error);
 				}
 
-				if (position === 0)
+				if (position === 1)
 				{
 					this.setCapabilityValue('windowcoverings_state', 'up').catch(this.error);
 				}
-				else if (position === 1)
+				else if (position === 0)
 				{
 					this.setCapabilityValue('windowcoverings_state', 'down').catch(this.error);
 				}
@@ -282,7 +452,7 @@ class CurtainsHubDevice extends HubDevice
 				}
 
 				this.setCapabilityValue('windowcoverings_set', position).catch(this.error);
-				this.setCapabilityValue('position', position * 100).catch(this.error);
+				this.setCapabilityValue('position', physicalPosition * 100).catch(this.error);
 
 				if (this.lastPosition)
 				{
@@ -336,13 +506,12 @@ class CurtainsHubDevice extends HubDevice
 				}
 
 				const data = message.context;
-				let position = data.slidePosition / 100;
-				if (this.invertPosition)
-				{
-					position = 1 - position;
-				}
+				const physicalPosition = this.switchBotPositionToHomey(data.slidePosition);
+				const nearClose = Math.abs(physicalPosition - 0.01) < 0.000001;
+				this.applyCloseConfirmation(data, nearClose, true);
+				const position = this.closeEndpointLatched && nearClose ? 0 : physicalPosition;
 
-				if (position > 0.5)
+				if (position < 0.5)
 				{
 					this.setCapabilityValue('windowcoverings_closed', true).catch(this.error);
 				}
@@ -361,13 +530,13 @@ class CurtainsHubDevice extends HubDevice
 				}
 
 				this.setCapabilityValue('windowcoverings_set', position).catch(this.error);
-				this.setCapabilityValue('position', position * 100).catch(this.error);
+				this.setCapabilityValue('position', physicalPosition * 100).catch(this.error);
 
-				if (position === 0)
+				if (position === 1)
 				{
 					this.setCapabilityValue('windowcoverings_state', 'up').catch(this.error);
 				}
-				else if (position === 1)
+				else if (position === 0)
 				{
 					this.setCapabilityValue('windowcoverings_state', 'down').catch(this.error);
 				}

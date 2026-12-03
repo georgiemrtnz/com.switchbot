@@ -1,6 +1,6 @@
 {
 	"id": "com.switchbot",
-	"version": "2.0.99",
+	"version": "2.0.106",
 	"compatibility": ">=12.2.0",
 	"platforms": [
 		"local",
@@ -537,6 +537,14 @@
 		]
 	},
 	"api": {
+		"recoverPresenceReceiver": {
+			"method": "post",
+			"path": "/recoverPresenceReceiver/"
+		},
+		"getPresenceDiagnostics": {
+			"method": "get",
+			"path": "/getPresenceDiagnostics/"
+		},
 		"getLog": {
 			"method": "get",
 			"path": "/getLog/"

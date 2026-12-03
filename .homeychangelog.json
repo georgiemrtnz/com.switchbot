@@ -1484,94 +1484,39 @@
 		"ko": "Lock Pro Matter Enabled(HUB)에 대한 지원이 추가되었습니다."
 	},
 	"2.0.93": {
-		"en": " Fix for the Lock Pro Matter Enabled(HUB) driver thinking it needed a hub",
-		"no": "Fiks for Lock Pro Matter Enabled(HUB)-driveren som trodde den trengte en hub.",
-		"nl": "Opgelost voor de Lock Pro Matter Enabled(HUB)-driver die dacht dat hij een hub nodig had.",
-		"de": "Fix für den Lock Pro Matter Enabled(HUB)-Treiber, der dachte, er benötige ein Hub.",
-		"fr": "Correction pour le pilote Lock Pro Matter Enabled(HUB) qui pensait qu'il avait besoin d'un hub.",
-		"es": "Corrección para el controlador Lock Pro Matter Enabled(HUB) que pensaba que necesitaba un hub.",
-		"pt": "Correção para o driver Lock Pro Matter Enabled(HUB) que pensava que precisava de um hub.",
-		"it": "Correzione per il driver Lock Pro Matter Enabled(HUB) che pensava di aver bisogno di un hub.",
-		"pl": "Poprawka dla sterownika Lock Pro Matter Enabled(HUB), który myślał, że potrzebuje huba.",
-		"ru": "Исправление для драйвера Lock Pro Matter Enabled(HUB), который думал, что ему нужен хаб.",
-		"ko": "허브가 필요하다고 생각한 Lock Pro Matter Enabled(HUB) 드라이버 수정."
+		"en": "Lock Pro/Ultra commands no longer show a Homey timeout when the lock takes longer than 10 seconds to finish. Door events now read Door opened/closed and Door jammed/Jam cleared in device history."
 	},
 	"2.0.94": {
-		"en": "No need to poll for hub contact sensor values as the webhook will handle updates.",
-		"no": "Ingen behov for å spørre etter hub-kontaktsensorverdier da webhooken vil håndtere oppdateringer.",
-		"nl": "Geen noodzaak om te poll voor hub-contactsensorwaarden aangezien de webhook de updates zal afhandelen.",
-		"de": "Keine Notwendigkeit, nach Hub-Kontaktsensorwerten zu fragen, da das Webhook die Updates übernimmt.",
-		"fr": "Pas besoin de sonder les valeurs du capteur de contact du hub car le webhook gérera les mises à jour.",
-		"es": "No es necesario sondear los valores del sensor de contacto del hub ya que el webhook manejará las actualizaciones.",
-		"pt": "Não há necessidade de sondar os valores do sensor de contato do hub, pois o webhook lidará com as atualizações.",
-		"it": "Non è necessario eseguire il polling dei valori del sensore di contatto hub poiché il webhook gestirà gli aggiornamenti.",
-		"pl": "Nie ma potrzeby sondowania wartości czujnika kontaktu huba, ponieważ webhook obsłuży aktualizacje.",
-		"ru": "Нет необходимости опрашивать значения датчика контакта хаба, так как веб-хук будет обрабатывать обновления.",
-		"ko": "허브 접촉 센서 값을 폴링할 필요가 없습니다. 웹훅이 업데이트를 처리합니다."
+		"en": "Lock Ultra: the main lock control now shows whether the door is locked and toggles it. Removed the unused Deadbolt button; Lock and Unlock remain available in Flows."
 	},
 	"2.0.95": {
-		"en": "Updated OAuth driver table. Prevent credential save issues.",
-		"no": "Oppdatert OAuth-driver tabell. Forhindre problemer med lagring av legitimasjon.",
-		"nl": "Bijgewerkte OAuth-stuurprogramma tabel. Voorkom problemen met het opslaan van referenties.",
-		"de": "Aktualisierte OAuth-Treibertabelle. Verhindern Sie Probleme beim Speichern von Anmeldeinformationen.",
-		"fr": "Tableau des pilotes OAuth mis à jour. Empêcher les problèmes d'enregistrement des informations d'identification.",
-		"es": "Tabla de controladores OAuth actualizada. Evitar problemas de guardado de credenciales.",
-		"pt": "Tabela de driver OAuth atualizada. Evitar problemas de salvamento de credenciais.",
-		"it": "Tabella dei driver OAuth aggiornata. Prevenire problemi di salvataggio delle credenziali.",
-		"pl": "Zaktualizowano tabelę sterowników OAuth. Zapobiegaj problemom z zapisywaniem poświadczeń.",
-		"ru": "Обновлена таблица драйверов OAuth. Предотвращение проблем с сохранением учетных данных.",
-		"ko": "OAuth 드라이버 테이블이 업데이트되었습니다. 자격 증명 저장 문제 방지."
+		"en": "Lock Ultra: lock state control now appears on devices paired before 2.0.94, and the unused Deadbolt button is removed reliably."
 	},
 	"2.0.96": {
-		"en": "Added support for Smart Lock Ultra Max",
-		"no": "La støtte for Smart Lock Ultra Max er lagt til",
-		"nl": "Ondersteuning voor Smart Lock Ultra Max toegevoegd",
-		"de": "Unterstützung für Smart Lock Ultra Max hinzugefügt",
-		"fr": "Prise en charge de Smart Lock Ultra Max ajoutée",
-		"es": "Se agregó soporte para Smart Lock Ultra Max",
-		"pt": "Adicionado suporte para Smart Lock Ultra Max",
-		"it": "Aggiunto supporto per Smart Lock Ultra Max",
-		"pl": "Dodano obsługę Smart Lock Ultra Max",
-		"ru": "Добавлена поддержка Smart Lock Ultra Max",
-		"ko": "Smart Lock Ultra Max에 대한 지원이 추가되었습니다."
+		"en": "Lock Ultra: restore the lock state control on devices that stored it as hidden."
 	},
 	"2.0.97": {
-		"en": "Workaround for the SwitchBot OAuth sign-in outage: devices can now be added using the API token and secret from the app settings. Commands sent via the API token now use the SwitchBot v1.1 API for compatibility with newer devices.",
-		"no": "Omgåelse av SwitchBot OAuth-påloggingsbruddet: enheter kan nå legges til med API-tokenet og hemmeligheten fra appinnstillingene. Kommandoer sendt via API-tokenet bruker nå SwitchBot v1.1 API-et for kompatibilitet med nyere enheter.",
-		"nl": "Tijdelijke oplossing voor de SwitchBot OAuth-aanmeldstoring: apparaten kunnen nu worden toegevoegd met de API-token en het geheim uit de app-instellingen. Commando's die via de API-token worden verzonden, gebruiken nu de SwitchBot v1.1 API voor compatibiliteit met nieuwere apparaten.",
-		"de": "Workaround für den SwitchBot OAuth-Anmeldefehler: Geräte können jetzt mit dem API-Token und dem Geheimnis aus den App-Einstellungen hinzugefügt werden. Über das API-Token gesendete Befehle verwenden jetzt die SwitchBot v1.1 API für Kompatibilität mit neueren Geräten.",
-		"fr": "Solution de contournement pour la panne de connexion OAuth de SwitchBot : les appareils peuvent désormais être ajoutés à l'aide du token API et du secret depuis les paramètres de l'application. Les commandes envoyées via le token API utilisent désormais l'API SwitchBot v1.1 pour la compatibilité avec les appareils plus récents.",
-		"es": "Solución alternativa para la interrupción de inicio de sesión de OAuth de SwitchBot: ahora los dispositivos se pueden añadir usando el token de API y el secreto desde la configuración de la aplicación. Los comandos enviados mediante el token de API ahora usan la API SwitchBot v1.1 para compatibilidad con dispositivos más nuevos.",
-		"pt": "Solução alternativa para a interrupção do login OAuth do SwitchBot: os dispositivos agora podem ser adicionados usando o token de API e o segredo nas configurações do aplicativo. Os comandos enviados pelo token de API agora usam a API SwitchBot v1.1 para compatibilidade com dispositivos mais recentes.",
-		"it": "Soluzione alternativa per l'interruzione dell'accesso OAuth di SwitchBot: ora i dispositivi possono essere aggiunti utilizzando il token API e il segreto dalle impostazioni dell'app. I comandi inviati tramite il token API ora utilizzano l'API SwitchBot v1.1 per la compatibilità con i dispositivi più recenti.",
-		"pl": "Obejście awarii logowania OAuth SwitchBot: urządzenia można teraz dodawać za pomocą tokena API i klucza tajnego z ustawień aplikacji. Polecenia wysyłane za pomocą tokena API korzystają teraz z interfejsu API SwitchBot v1.1 w celu zapewnienia zgodności z nowszymi urządzeniami.",
-		"ru": "Обход сбоя входа OAuth SwitchBot: теперь устройства можно добавлять с помощью API-токена и секрета из настроек приложения. Команды, отправляемые через API-токен, теперь используют API SwitchBot v1.1 для совместимости с новыми устройствами.",
-		"ko": "SwitchBot OAuth 로그인 장애에 대한 해결 방법: 이제 앱 설정에서 API 토큰과 시크릿을 사용하여 기기를 추가할 수 있습니다. API 토큰을 통해 전송되는 명령은 이제 최신 기기와의 호환성을 위해 SwitchBot v1.1 API를 사용합니다."
+		"en": "Lock Ultra: rebuild the device view once so the lock state control appears."
 	},
 	"2.0.98": {
-		"en": "Merged PR #251 to fix BLE busy issue after a failure",
-		"no": "Sammenslått PR #251 for å fikse BLE opptatt-problem etter en feil",
-		"nl": "Samengevoegd PR #251 om het BLE-busy probleem na een fout op te lossen",
-		"de": "PR #251 zusammengeführt, um das BLE-busy-Problem nach einem Fehler zu beheben",
-		"fr": "Fusion de la PR #251 pour corriger le problème de BLE occupé après une panne",
-		"es": "Se fusionó la PR #251 para solucionar el problema de BLE ocupado después de una falla",
-		"pt": "Mesclado PR #251 para corrigir o problema de BLE ocupado após uma falha",
-		"it": "Unito PR #251 per risolvere il problema BLE occupato dopo un errore",
-		"pl": "Scalono PR #251 w celu naprawy problemu z zajętym BLE po awarii",
-		"ru": "Объединен PR #251 для исправления проблемы с занятым BLE после сбоя",
-		"ko": "실패 후 BLE 바쁨 문제를 수정하기 위해 PR #251 병합"
+		"en": "Lock Pro/Ultra: the lock control always matches the latest reported state, even if reports arrive together or late."
 	},
 	"2.0.99": {
-		"en": "Added an advanced setting to the Contact Sensor (HUB) to enable polling for installations where webhook updates are missed",
-		"no": "La til en avansert innstilling for Kontaktsensor (HUB) for å aktivere polling for installasjoner der webhook-oppdateringer uteblir",
-		"nl": "Geavanceerde instelling toegevoegd aan de Contactsensor (HUB) om polling in te schakelen voor installaties waar webhook-updates worden gemist",
-		"de": "Erweiterte Einstellung für den Kontaktsensor (HUB) hinzugefügt, um die Abfrage für Installationen zu aktivieren, bei denen Webhook-Aktualisierungen verpasst werden",
-		"fr": "Ajout d'un paramètre avancé au capteur de contact (HUB) pour activer l'interrogation pour les installations où les mises à jour webhook sont manquées",
-		"es": "Se agregó una configuración avanzada al sensor de contacto (HUB) para habilitar el sondeo en instalaciones donde se pierden las actualizaciones de webhook",
-		"pt": "Adicionada uma configuração avançada ao sensor de contato (HUB) para ativar a sondagem em instalações onde as atualizações de webhook são perdidas",
-		"it": "Aggiunta un'impostazione avanzata al sensore di contatto (HUB) per abilitare il polling nelle installazioni in cui gli aggiornamenti webhook vengono persi",
-		"pl": "Dodano zaawansowane ustawienie do czujnika kontaktu (HUB) umożliwiające odpytywanie w instalacjach, w których aktualizacje webhook są pomijane",
-		"ru": "Добавлена расширенная настройка для датчика контакта (HUB), позволяющая включить опрос для установок, где пропускаются обновления webhook",
-		"ko": "웹훅 업데이트가 누락되는 설치 환경을 위해 접촉 센서 (HUB)에 폴링을 활성화하는 고급 설정 추가"
+		"en": "Polling now uses at most half of the SwitchBot daily API quota, leaving room for commands, and pauses for 30 minutes when SwitchBot reports a rate limit instead of retrying."
+	},
+	"2.0.100": {
+		"en": "Sends one Homey notification per day when SwitchBot cloud API use reaches 8,000 of the 10,000 daily calls."
+	},
+	"2.0.102": {
+		"en": "Curtains keep showing fully closed after an app restart when they were closed from Homey and have not moved since."
+	},
+	"2.0.104": {
+		"en": "Uses less memory over long uptimes: request logging no longer builds up with every SwitchBot cloud call, and the email component loads only when a log is sent."
+	},
+	"2.0.105": {
+		"en": "Curtain shows fully closed after a close even when the confirming update arrives late or by webhook"
+	},
+	"2.0.106": {
+		"en": "A curtain update during travel no longer cancels the closed-position correction"
 	}
 }
