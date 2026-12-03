@@ -7046,17 +7046,17 @@
       "id": "blind_tilt_ble",
       "name": {
         "en": "Blind Tilt (BLE)",
-        "no": "Markise m/tilt (BLE)",
-        "nl": "Rolgordijn Kantelen (BLE)",
-        "da": "Rullegardin Tilt (BLE)",
-        "de": "Rollo Neigen (BLE)",
-        "es": "Inclinación Persiana (BLE)",
-        "fr": "Inclinaison Store (BLE)",
-        "it": "Inclinazione Tenda (BLE)",
-        "sv": "Rullgardin Lutning (BLE)",
-        "pl": "Przechylanie Rolety (BLE)",
-        "ru": "Наклон Жалюзи (BLE)",
-        "ko": "블라인드 기울이기 (BLE)"
+        "no": "Blind Tilt (BLE)",
+        "nl": "Blind Tilt (BLE)",
+        "da": "Blind Tilt (BLE)",
+        "de": "Blind Tilt (BLE)",
+        "es": "Blind Tilt (BLE)",
+        "fr": "Blind Tilt (BLE)",
+        "it": "Blind Tilt (BLE)",
+        "sv": "Blind Tilt (BLE)",
+        "pl": "Blind Tilt (BLE)",
+        "ru": "Blind Tilt (BLE)",
+        "ko": "Blind Tilt (BLE)"
       },
       "platforms": [
         "local",
@@ -7313,7 +7313,7 @@
       "id": "blind_tilt_hub",
       "name": {
         "en": "Blind Tilt (HUB)",
-        "no": "Markise m/tilt (HUB)",
+        "no": "Blind Tilt (HUB)",
         "nl": "Blind Tilt (HUB)",
         "da": "Blind Tilt (HUB)",
         "de": "Blind Tilt (HUB)",
@@ -8284,7 +8284,42 @@
           "AAA",
           "AAA"
         ]
-      }
+      },
+      "settings": [
+        {
+          "id": "enable_polling",
+          "type": "checkbox",
+          "value": false,
+          "label": {
+            "en": "Enable polling",
+            "no": "Aktiver polling",
+            "nl": "Polling inschakelen",
+            "da": "Aktivér polling",
+            "de": "Abfrage aktivieren",
+            "es": "Habilitar sondeo",
+            "fr": "Activer l'interrogation",
+            "it": "Abilita il polling",
+            "sv": "Aktivera polling",
+            "pl": "Włącz odpytywanie",
+            "ru": "Включить опрос",
+            "ko": "폴링 활성화"
+          },
+          "hint": {
+            "en": "Enable this if the device misses updates, e.g. the brightness does not change. Polling uses extra API calls, which may increase the update interval of other SwitchBot devices.",
+            "no": "Aktiver dette hvis enheten går glipp av oppdateringer, f.eks. at lysstyrken ikke endres. Polling bruker ekstra API-kall, noe som kan øke oppdateringsintervallet for andre SwitchBot-enheter.",
+            "nl": "Schakel dit in als het apparaat updates mist, bijv. als de helderheid niet verandert. Polling gebruikt extra API-aanroepen, waardoor het update-interval van andere SwitchBot-apparaten kan toenemen.",
+            "da": "Aktivér dette, hvis enheden går glip af opdateringer, f.eks. at lysstyrken ikke ændres. Polling bruger ekstra API-kald, hvilket kan øge opdateringsintervallet for andre SwitchBot-enheder.",
+            "de": "Aktivieren Sie dies, wenn das Gerät Aktualisierungen verpasst, z. B. wenn sich die Helligkeit nicht ändert. Die Abfrage verwendet zusätzliche API-Aufrufe, wodurch sich das Aktualisierungsintervall anderer SwitchBot-Geräte verlängern kann.",
+            "es": "Habilite esto si el dispositivo pierde actualizaciones, p. ej., el brillo no cambia. El sondeo utiliza llamadas API adicionales, lo que puede aumentar el intervalo de actualización de otros dispositivos SwitchBot.",
+            "fr": "Activez cette option si l'appareil manque des mises à jour, par exemple si la luminosité ne change pas. L'interrogation utilise des appels API supplémentaires, ce qui peut augmenter l'intervalle de mise à jour des autres appareils SwitchBot.",
+            "it": "Abilita questa opzione se il dispositivo perde gli aggiornamenti, ad es. la luminosità non cambia. Il polling utilizza chiamate API aggiuntive, che possono aumentare l'intervallo di aggiornamento degli altri dispositivi SwitchBot.",
+            "sv": "Aktivera detta om enheten missar uppdateringar, t.ex. att ljusstyrkan inte ändras. Polling använder extra API-anrop, vilket kan öka uppdateringsintervallet för andra SwitchBot-enheter.",
+            "pl": "Włącz tę opcję, jeśli urządzenie pomija aktualizacje, np. jasność się nie zmienia. Odpytywanie wykorzystuje dodatkowe wywołania API, co może wydłużyć interwał aktualizacji innych urządzeń SwitchBot.",
+            "ru": "Включите эту опцию, если устройство пропускает обновления, например, не меняется яркость. Опрос использует дополнительные вызовы API, что может увеличить интервал обновления других устройств SwitchBot.",
+            "ko": "기기가 업데이트를 놓치는 경우(예: 밝기가 변경되지 않음) 이 옵션을 활성화하세요. 폴링은 추가 API 호출을 사용하므로 다른 SwitchBot 기기의 업데이트 간격이 길어질 수 있습니다."
+          }
+        }
+      ]
     },
     {
       "id": "curtains_ble",
@@ -10375,6 +10410,62 @@
           "AA"
         ]
       }
+    },
+    {
+      "platforms": [
+        "local",
+        "cloud"
+      ],
+      "connectivity": [
+        "cloud"
+      ],
+      "pair": [
+        {
+          "id": "login_oauth2",
+          "template": "login_oauth2"
+        },
+        {
+          "id": "list_devices",
+          "template": "list_devices",
+          "navigation": {
+            "next": "add_devices"
+          }
+        },
+        {
+          "id": "add_devices",
+          "template": "add_devices"
+        }
+      ],
+      "repair": [
+        {
+          "id": "login_oauth2",
+          "template": "login_oauth2"
+        }
+      ],
+      "icon": "/drivers/permanent_outdoor_lights_8e_hub/assets/icon.svg",
+      "images": {
+        "large": "/drivers/permanent_outdoor_lights_8e_hub/assets/images/large.jpg",
+        "small": "/drivers/permanent_outdoor_lights_8e_hub/assets/images/small.jpg"
+      },
+      "name": {
+        "en": "Permanent Outdoor Lights 8E (HUB)"
+      },
+      "class": "light",
+      "capabilities": [
+        "onoff",
+        "dim",
+        "light_hue",
+        "light_saturation",
+        "light_temperature",
+        "light_mode"
+      ],
+      "energy": {
+        "approximation": {
+          "usageOn": 15,
+          "usageOff": 0.1
+        }
+      },
+      "id": "permanent_outdoor_lights_8e_hub"
     },
     {
       "name": {
